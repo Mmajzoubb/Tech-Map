@@ -7,32 +7,38 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <style>
 *{box-sizing:border-box}
-body{margin:0;font:14px system-ui,sans-serif;color:#17202a;display:flex;height:100vh}
-#side{width:360px;overflow-y:auto;padding:16px;background:#f5f7f9;border-right:1px solid #d5dbe1}
+:root{color-scheme:light;--page:#f5f7f9;--surface:#fff;--text:#17202a;--muted:#53616e;--border:#d5dbe1;--field-border:#b8c2cc;--link:#1558b0;--field:#fff}
+body.dark{color-scheme:dark;--page:#111827;--surface:#1f2937;--text:#f3f4f6;--muted:#b8c2cc;--border:#374151;--field-border:#4b5563;--link:#93c5fd;--field:#111827}
+body{margin:0;font:14px system-ui,sans-serif;color:var(--text);display:flex;height:100vh;background:var(--page)}
+#side{width:360px;overflow-y:auto;padding:16px;background:var(--page);border-right:1px solid var(--border)}
 #map{flex:1;background:#dde5ea}
-h1{font-size:19px;margin:0 0 12px}
+h1{font-size:19px;margin:0}
+.header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
 h2{font-size:14px;margin:0 0 8px}
-section{background:#fff;border:1px solid #d5dbe1;border-radius:8px;padding:12px;margin-bottom:12px}
-label{display:block;font-size:12px;color:#53616e;margin-bottom:8px}
-input{display:block;width:100%;padding:8px;border:1px solid #b8c2cc;border-radius:6px;font:inherit;margin-top:3px}
+section{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px}
+label{display:block;font-size:12px;color:var(--muted);margin-bottom:8px}
+input{display:block;width:100%;padding:8px;border:1px solid var(--field-border);border-radius:6px;font:inherit;margin-top:3px;background:var(--field);color:var(--text)}
 input[type=color]{height:34px;padding:2px}
 input[type=file]{display:none}
-select{display:block;width:100%;padding:8px;border:1px solid #b8c2cc;border-radius:6px;background:#fff;font:inherit;margin-top:3px}
-button{padding:7px 11px;border:1px solid #b8c2cc;border-radius:6px;background:#fff;font:inherit;cursor:pointer}
+select{display:block;width:100%;padding:8px;border:1px solid var(--field-border);border-radius:6px;background:var(--field);color:var(--text);font:inherit;margin-top:3px}
+button{padding:7px 11px;border:1px solid var(--field-border);border-radius:6px;background:var(--surface);color:var(--text);font:inherit;cursor:pointer}
 button.main{background:#1558b0;border-color:#1558b0;color:#fff}
 .row{display:flex;gap:6px;flex-wrap:wrap}
 .row>label{flex:1}
 .msg{font-size:13px;margin:8px 0 0}
-.card{background:#fff;border:1px solid #d5dbe1;border-left:6px solid;border-radius:6px;padding:8px 10px;margin:8px 0}
-.card small{display:block;color:#53616e;margin:2px 0 6px}
+.card{background:var(--surface);border:1px solid var(--border);border-left:6px solid;border-radius:6px;padding:8px 10px;margin:8px 0}
+.card small{display:block;color:var(--muted);margin:2px 0 6px}
 .card button{font-size:12px;padding:3px 8px}
-a{color:#1558b0}
+a{color:var(--link)}
+.msg{color:var(--text)}
+body.dark .leaflet-popup-content-wrapper,body.dark .leaflet-popup-tip{background:#1f2937;color:#f3f4f6}
+body.dark .leaflet-control-zoom a,body.dark .leaflet-control-attribution{background:#1f2937;color:#f3f4f6;border-color:#4b5563}
 @media(max-width:700px){body{flex-direction:column;height:auto}#side{width:100%}#map{height:70vh;flex:none;order:-1}}
 </style>
 </head>
 <body>
 <div id="side">
-  <h1>US Dispatch Map</h1>
+  <div class="header"><h1>US Dispatch Map</h1><button id="themeToggle" type="button" aria-pressed="false">Dark mode</button></div>
   <section id="mapWarn" role="alert" hidden>The street map could not load. Download this file, then open it in Chrome, Edge or Safari (not in a preview window), and check your internet connection.</section>
 
   <section id="accountSection">
@@ -97,6 +103,19 @@ a{color:#1558b0}
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 const $ = id => document.getElementById(id);
+const savedTheme = localStorage.getItem('dispatch-theme');
+if (savedTheme === 'dark') document.body.classList.add('dark');
+function updateThemeButton() {
+  const dark = document.body.classList.contains('dark');
+  $('themeToggle').textContent = dark ? 'Light mode' : 'Dark mode';
+  $('themeToggle').setAttribute('aria-pressed', String(dark));
+}
+updateThemeButton();
+$('themeToggle').onclick = () => {
+  document.body.classList.toggle('dark');
+  localStorage.setItem('dispatch-theme', document.body.classList.contains('dark') ? 'dark' : 'light');
+  updateThemeButton();
+};
 if (!window.L) {
   $('mapWarn').hidden = false;
   throw new Error('Map library did not load');
