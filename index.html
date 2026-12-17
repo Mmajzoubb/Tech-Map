@@ -25,9 +25,6 @@ button{padding:7px 11px;border:1px solid var(--field-border);border-radius:6px;b
 button.main{background:#1558b0;border-color:#1558b0;color:#fff}
 .row{display:flex;gap:6px;flex-wrap:wrap}
 .row>label{flex:1}
-.source-options{margin:8px 0}
-.source-options label{display:flex;align-items:center;gap:6px;white-space:nowrap}
-.source-options input[type=checkbox]{display:inline-block;width:auto;margin:0}
 .msg{font-size:13px;margin:8px 0 0}
 .card{background:var(--surface);border:1px solid var(--border);border-left:6px solid;border-radius:6px;padding:8px 10px;margin:8px 0}
 .card small{display:block;color:var(--muted);margin:2px 0 6px}
@@ -57,14 +54,8 @@ body.dark .leaflet-control-zoom a,body.dark .leaflet-control-attribution{backgro
     <form id="jobForm">
       <label>Job address, city or ZIP<input id="job" required placeholder="e.g. 75201 or Plano, TX"></label>
       <label>Trade<select id="jobTrade"></select></label>
-      <div class="row source-options" aria-label="Search sources">
-        <label><input id="sourceOwned" type="checkbox" checked> My technicians</label>
-        <label><input id="sourceYelp" type="checkbox"> Yelp</label>
-        <label><input id="sourceCraigslist" type="checkbox"> Craigslist</label>
-      </div>
-      <button class="main">Search selected sources</button>
+      <button class="main">Who covers this?</button>
     </form>
-    <div class="msg">Yelp matches appear temporarily on the map. Craigslist opens separately for manual review.</div>
     <div id="jobResult" class="msg"></div>
   </section>
 
@@ -155,18 +146,6 @@ const tiles = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/
 tiles.on('tileerror', () => { $('mapWarn').hidden = false; });
 tiles.on('tileload', () => { $('mapWarn').hidden = true; });
 const layer = L.layerGroup().addTo(map);
-const yelpLayer = L.layerGroup().addTo(map);
-let yelpExpiryTimer = null, yelpExpiresAt = 0;
-function clearYelpResults() {
-  yelpLayer.clearLayers();
-  $('jobResult').textContent = '';
-  yelpExpiresAt = 0;
-  if (yelpExpiryTimer) clearTimeout(yelpExpiryTimer);
-  yelpExpiryTimer = null;
-}
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && yelpExpiresAt && Date.now() >= yelpExpiresAt) clearYelpResults();
-});
 
 function populateTradeSelect(id, includeAll) {
   const select = $(id);
@@ -403,95 +382,38 @@ $('jobForm').onsubmit = async e => {
   e.preventDefault();
   const out = $('jobResult');
   out.textContent = '';
-  clearYelpResults();
-  const useOwned = $('sourceOwned').checked;
-  const useYelp = $('sourceYelp').checked;
-  const useCraigslist = $('sourceCraigslist').checked;
-  const selectedTrade = $('jobTrade').value;
-  const searchTerm = selectedTrade || 'home services contractor';
-  const jobText = $('job').value.trim();
-  if (!useOwned && !useYelp && !useCraigslist) {
-    out.textContent = 'Select at least one search source.';
-    return;
-  }
-  if (useCraigslist) {
-    const craigslistUrl = 'https://www.craigslist.org/search/sss?query=' + encodeURIComponent(searchTerm + ' ' + jobText);
-    window.open(craigslistUrl, '_blank', 'noopener');
-    el('div', 'Craigslist opened in a new tab. Choose the appropriate local area there; listings are not imported.', out);
-  }
   try {
-    const spot = await lookup(jobText);
+    const spot = await lookup($('job').value.trim());
     if (jobMarker) jobMarker.remove();
     jobMarker = L.marker([spot.lat, spot.lon]).addTo(map)
       .bindPopup(document.createTextNode('Job: ' + spot.label).textContent.replace(/[<>&]/g, ''));
     map.setView([spot.lat, spot.lon], 9);
-
-    if (useOwned) {
-      const eligible = areas.filter(a => !selectedTrade || a.trade === selectedTrade || a.trade === 'All trades');
-      const ranked = eligible.map(a => ({a, d: map.distance([spot.lat, spot.lon], [a.lat, a.lon]) / METERS}))
-        .sort((x, y) => x.d - y.d);
-      const inside = ranked.filter(r => r.d <= r.a.miles);
-      el('div', 'Found: ' + spot.label, out);
-      if (ranked.length) {
-        el('b', inside.length ? inside.length + ' technician area(s) cover this job:' : 'Nobody in your map covers this. Closest:', out);
-        (inside.length ? inside : ranked.slice(0, 3)).forEach(({a, d}) => {
-          const card = el('div', '', out);
-          card.className = 'card';
-          card.style.borderLeftColor = colorForTrade(a.trade, a.color);
-          el('b', a.name, card);
-          el('small', 'Trade: ' + (a.trade || 'Not specified'), card);
-          el('small', d.toFixed(1) + ' mi from ' + a.city + ' (straight line)', card);
-          callLink(a.phone, card);
-          if (a.techEmail) el('div', a.techEmail, card);
-        });
-      } else {
-        el('b', selectedTrade ? 'No technicians in your map for this trade.' : 'No technicians in your map yet.', out);
-      }
+    const selectedTrade = $('jobTrade').value;
+    const eligible = areas.filter(a => !selectedTrade || a.trade === selectedTrade || a.trade === 'All trades');
+    const ranked = eligible.map(a => ({a, d: map.distance([spot.lat, spot.lon], [a.lat, a.lon]) / METERS}))
+      .sort((x, y) => x.d - y.d);
+    const inside = ranked.filter(r => r.d <= r.a.miles);
+    out.textContent = '';
+    el('div', 'Found: ' + spot.label, out);
+    if (selectedTrade) el('div', 'Trade: ' + selectedTrade, out);
+    if (!ranked.length) {
+      el('b', selectedTrade ? 'No technicians are listed for this trade.' : 'Add a technician first.', out);
+      return;
     }
-
-    if (useYelp) {
-      el('h3', 'Yelp results (temporary)', out);
-      if (!supabaseClient || !currentUser) {
-        el('div', 'Sign in to search Yelp.', out);
-      } else {
-        const {data, error} = await supabaseClient.functions.invoke('yelp-search', {
-          body: {location: spot.label, term: searchTerm}
-        });
-        if (error) throw new Error(error.message || 'Yelp search is not available.');
-        yelpExpiresAt = Date.now() + 60 * 60 * 1000;
-        yelpExpiryTimer = setTimeout(clearYelpResults, 60 * 60 * 1000);
-        const businesses = data && Array.isArray(data.businesses) ? data.businesses : [];
-        if (!businesses.length) el('div', 'No Yelp businesses with map locations were found.', out);
-        businesses.forEach(b => {
-          const popup = el('div');
-          const popupLink = el('a', b.name, popup);
-          popupLink.href = b.url;
-          popupLink.target = '_blank';
-          popupLink.rel = 'noopener noreferrer';
-          el('br', '', popup);
-          el('span', (b.address || []).join(', '), popup);
-          const marker = L.circleMarker([b.latitude, b.longitude], {
-            radius: 8, color: '#fff', weight: 2, fillColor: '#d32323', fillOpacity: 1
-          }).bindPopup(popup).addTo(yelpLayer);
-          const card = el('div', '', out);
-          card.className = 'card';
-          card.style.borderLeftColor = '#d32323';
-          const link = el('a', b.name, card);
-          link.href = b.url;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          el('small', (b.address || []).join(', '), card);
-          if (b.phone) callLink(b.phone, card);
-          if (b.rating) el('small', 'Yelp rating: ' + b.rating + ' (' + (b.review_count || 0) + ' reviews)', card);
-          el('small', 'Yelp listing - temporary result', card);
-          const show = el('button', 'Show on map', card);
-          show.type = 'button';
-          show.onclick = () => { map.setView([b.latitude, b.longitude], 14); marker.openPopup(); };
-        });
-      }
-    }
+    el('b', inside.length ? inside.length + ' technician area(s) cover this job:'
+      : 'Nobody covers this. Closest:', out);
+    (inside.length ? inside : ranked.slice(0, 3)).forEach(({a, d}) => {
+      const card = el('div', '', out);
+      card.className = 'card';
+      card.style.borderLeftColor = colorForTrade(a.trade, a.color);
+      el('b', a.name, card);
+      el('small', 'Trade: ' + (a.trade || 'Not specified'), card);
+      el('small', d.toFixed(1) + ' mi from ' + a.city + ' (straight line)', card);
+      callLink(a.phone, card);
+      if (a.techEmail) el('div', a.techEmail, card);
+    });
   } catch (err) {
-    el('div', 'Search issue: ' + err.message, out);
+    out.textContent = err.message;
   }
 };
 $('export').onclick = () => {
