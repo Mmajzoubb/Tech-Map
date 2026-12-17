@@ -34,6 +34,14 @@ a{color:#1558b0}
   <h1>US Dispatch Map</h1>
   <section id="mapWarn" role="alert" hidden>The street map could not load. Download this file, then open it in Chrome, Edge or Safari (not in a preview window), and check your internet connection.</section>
 
+  <section id="accountSection">
+    <h2>Shared map sign in</h2>
+    <label>Email<input id="email" type="email" autocomplete="username"></label>
+    <label>Password<input id="password" type="password" autocomplete="current-password"></label>
+    <div class="row"><button class="main" id="signIn" type="button">Sign in</button><button id="setPassword" type="button" hidden>Set/change password</button><button id="signOut" type="button" hidden>Sign out</button></div>
+    <div id="syncMsg" class="msg" role="status">Set up the shared database before using the map.</div>
+  </section>
+
   <section>
     <h2>Find a technician for a job</h2>
     <form id="jobForm">
@@ -76,16 +84,20 @@ a{color:#1558b0}
 <div id="map"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 const $ = id => document.getElementById(id);
 if (!window.L) {
   $('mapWarn').hidden = false;
   throw new Error('Map library did not load');
 }
-const KEY = 'dispatchAreas';
+// Fill these in from your Supabase project's Connect dialog.
+const SUPABASE_URL = 'https://jooytwdypugyehakzaju.supabase.co';
+const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_mDaRZf-CADnO0CGRqGH2dw_pKtLy043';
 const METERS = 1609.344;
 const COLORS = ['#1558b0','#c0392b','#1e8449','#8e44ad','#d35400','#117a8b'];
 let areas = [], editing = null, picked = null, picking = false, jobMarker = null;
+let supabaseClient = null, liveChannel = null, currentUser = null;
 
 const map = L.map('map').setView([39.5, -98.35], 4);
 const tiles = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
@@ -97,12 +109,86 @@ const layer = L.layerGroup().addTo(map);
 const valid = a => a && typeof a.city === 'string' && typeof a.name === 'string' && typeof a.phone === 'string'
   && [a.lat, a.lon, a.miles].every(Number.isFinite) && a.miles > 0 && /^#[0-9a-f]{6}$/i.test(a.color);
 
-try { areas = (JSON.parse(localStorage.getItem(KEY)) || []).filter(valid); } catch (e) {}
-
-function persist() {
-  try { localStorage.setItem(KEY, JSON.stringify(areas)); }
-  catch (e) { $('areaMsg').textContent = 'This browser cannot save. Use "Save backup" before closing.'; }
+function requireSignedIn() {
+  if (currentUser && supabaseClient) return true;
+  $('syncMsg').textContent = 'Sign in to view and edit the shared map.';
+  return false;
 }
+
+function rowToArea(row) { return { ...row.data, id: row.id }; }
+
+async function loadSharedAreas() {
+  const { data, error } = await supabaseClient.from('dispatch_areas').select('id,data').order('created_at');
+  if (error) throw error;
+  areas = (data || []).map(rowToArea).filter(valid);
+  render();
+}
+
+async function saveSharedArea(area) {
+  const id = area.id || crypto.randomUUID();
+  const { error } = await supabaseClient.from('dispatch_areas').upsert({
+    id, data: {city: area.city, miles: area.miles, color: area.color, name: area.name, phone: area.phone, lat: area.lat, lon: area.lon}
+  });
+  if (error) throw error;
+  return { ...area, id };
+}
+
+async function deleteSharedArea(area) {
+  const { error } = await supabaseClient.from('dispatch_areas').delete().eq('id', area.id);
+  if (error) throw error;
+}
+
+async function setSignedInUser(user) {
+  currentUser = user;
+  $('signOut').hidden = !user;
+  $('signIn').hidden = !!user;
+  $('email').disabled = !!user;
+  $('setPassword').hidden = !user;
+  $('password').disabled = false;
+  if (!user) {
+    if (liveChannel) await supabaseClient.removeChannel(liveChannel);
+    liveChannel = null; areas = []; render();
+    $('syncMsg').textContent = 'Sign in to view and edit the shared map.';
+    return;
+  }
+  $('syncMsg').textContent = 'Signed in as ' + user.email + '. Loading shared map…';
+  try {
+    await loadSharedAreas();
+    if (liveChannel) await supabaseClient.removeChannel(liveChannel);
+    liveChannel = supabaseClient.channel('dispatch-areas-live')
+      .on('postgres_changes', {event: '*', schema: 'public', table: 'dispatch_areas'}, () => loadSharedAreas())
+      .subscribe();
+    $('syncMsg').textContent = 'Shared map is live. Changes sync for all signed-in members.';
+  } catch (error) {
+    $('syncMsg').textContent = 'Could not load shared map: ' + error.message;
+  }
+}
+
+if (window.supabase && SUPABASE_URL.startsWith('https://') && SUPABASE_PUBLISHABLE_KEY.startsWith('sb_publishable_')) {
+  supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+  supabaseClient.auth.getSession().then(({data}) => setSignedInUser(data.session?.user || null));
+  supabaseClient.auth.onAuthStateChange((_event, session) => setSignedInUser(session?.user || null));
+  $('syncMsg').textContent = 'Sign in to view and edit the shared map.';
+} else {
+  $('syncMsg').textContent = 'Setup needed: add the Supabase project URL and publishable key in this file.';
+}
+
+$('signIn').onclick = async () => {
+  if (!supabaseClient) return;
+  $('syncMsg').textContent = 'Signing in…';
+  const { error } = await supabaseClient.auth.signInWithPassword({email: $('email').value.trim(), password: $('password').value});
+  if (error) $('syncMsg').textContent = 'Sign in failed: ' + error.message;
+  else $('password').value = '';
+};
+$('setPassword').onclick = async () => {
+  if (!currentUser || !supabaseClient) return;
+  const password = $('password').value;
+  if (password.length < 8) { $('syncMsg').textContent = 'Enter a new password with at least 8 characters.'; return; }
+  const { error } = await supabaseClient.auth.updateUser({password});
+  $('syncMsg').textContent = error ? 'Could not update password: ' + error.message : 'Password updated.';
+  if (!error) $('password').value = '';
+};
+$('signOut').onclick = async () => { if (supabaseClient) await supabaseClient.auth.signOut(); };
 
 function el(tag, text, parent) {
   const node = document.createElement(tag);
@@ -148,9 +234,8 @@ function render() {
     el('button', 'Edit', row).onclick = () => edit(a);
     el('button', 'Delete', row).onclick = () => {
       if (!confirm('Delete ' + a.name + ' (' + a.city + ')?')) return;
-      areas = areas.filter(x => x !== a);
-      if (editing === a) resetForm();
-      persist(); render();
+      if (!requireSignedIn()) return;
+      deleteSharedArea(a).then(() => loadSharedAreas()).catch(error => $('areaMsg').textContent = 'Could not delete: ' + error.message);
     };
   });
 }
@@ -187,6 +272,7 @@ async function lookup(text) {
 
 $('areaForm').onsubmit = async e => {
   e.preventDefault();
+  if (!requireSignedIn()) return;
   const target = editing;
   const data = {city: $('city').value.trim(), miles: Number($('miles').value), color: $('color').value,
     name: $('name').value.trim(), phone: $('phone').value.trim()};
@@ -197,10 +283,9 @@ $('areaForm').onsubmit = async e => {
     if (!spot && target && target.city === data.city) spot = target;
     let found = '';
     if (!spot) { spot = await lookup(data.city); found = spot.label; }
-    const area = {...data, lat: spot.lat, lon: spot.lon};
-    const at = areas.indexOf(target);
-    if (at >= 0) areas[at] = area; else areas.push(area);
-    persist(); resetForm(); $('filter').value = ''; render();
+    const area = await saveSharedArea({...data, lat: spot.lat, lon: spot.lon, ...(target ? {id: target.id} : {})});
+    await loadSharedAreas();
+    resetForm(); $('filter').value = ''; render();
     $('areaMsg').textContent = found ? 'Saved. Placed at: ' + found : 'Saved.';
     map.fitBounds(L.latLng(area.lat, area.lon).toBounds(area.miles * METERS * 2));
   } catch (err) {
@@ -265,11 +350,12 @@ $('import').onchange = async e => {
   const file = e.target.files[0];
   if (!file) return;
   try {
+    if (!requireSignedIn()) return;
     const data = JSON.parse(await file.text());
     if (!Array.isArray(data) || !data.every(valid)) throw new Error();
-    if (areas.length && !confirm('Replace your current ' + areas.length + ' area(s) with this backup?')) return;
-    areas = data;
-    persist(); resetForm(); render();
+    if (!confirm('Add these ' + data.length + ' area(s) to the shared map? Existing areas will not be deleted.')) return;
+    for (const item of data) await saveSharedArea(item);
+    await loadSharedAreas(); resetForm(); render();
   } catch (err) {
     $('areaMsg').textContent = 'That file is not a dispatch backup.';
   } finally {
