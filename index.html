@@ -59,7 +59,7 @@ a{color:#1558b0}
       <label>City and state (or ZIP)<input id="city" required placeholder="e.g. Dallas, TX"></label>
       <div class="row">
         <label>Radius (miles)<input id="miles" type="number" min="1" max="1000" step="any" value="30" required></label>
-        <label>Color<input id="color" type="color" value="#1558b0"></label>
+        <label>Trade color<input id="color" type="color" value="#2563eb" disabled title="Color is assigned automatically by trade"></label>
       </div>
       <label>Technician name<input id="name" required></label>
       <label>Technician phone<input id="phone" type="tel" required></label>
@@ -105,8 +105,19 @@ if (!window.L) {
 const SUPABASE_URL = 'https://jooytwdypugyehakzaju.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_mDaRZf-CADnO0CGRqGH2dw_pKtLy043';
 const METERS = 1609.344;
-const COLORS = ['#1558b0','#c0392b','#1e8449','#8e44ad','#d35400','#117a8b'];
 const TRADES = ['Plumber','Electrician','Handyman','Landscaper','HVAC','Appliances','Doors','All trades','Pest control','Janitorial'];
+const TRADE_COLORS = {
+  'Plumber': '#2563eb',
+  'Electrician': '#eab308',
+  'Handyman': '#f97316',
+  'Landscaper': '#16a34a',
+  'HVAC': '#9333ea',
+  'Appliances': '#dc2626',
+  'Doors': '#92400e',
+  'All trades': '#334155',
+  'Pest control': '#a3a30a',
+  'Janitorial': '#0891b2'
+};
 let areas = [], editing = null, picked = null, picking = false, jobMarker = null;
 let supabaseClient = null, liveChannel = null, currentUser = null;
 
@@ -126,6 +137,8 @@ function populateTradeSelect(id, includeAll) {
 }
 populateTradeSelect('trade', false);
 populateTradeSelect('jobTrade', true);
+function colorForTrade(trade, fallback = '#2563eb') { return TRADE_COLORS[trade] || fallback; }
+$('trade').onchange = () => { $('color').value = colorForTrade($('trade').value); };
 
 const valid = a => a && typeof a.city === 'string' && typeof a.name === 'string' && typeof a.phone === 'string'
   && [a.lat, a.lon, a.miles].every(Number.isFinite) && a.miles > 0 && /^#[0-9a-f]{6}$/i.test(a.color);
@@ -240,14 +253,15 @@ function render() {
   const shown = areas.filter(a => (a.name + ' ' + a.phone + ' ' + a.city).toLowerCase().includes(q));
   $('count').textContent = areas.length;
   shown.forEach(a => {
-    const circle = L.circle([a.lat, a.lon], {radius: a.miles * METERS, color: a.color, weight: 2, fillOpacity: .12})
+    const areaColor = colorForTrade(a.trade, a.color);
+    const circle = L.circle([a.lat, a.lon], {radius: a.miles * METERS, color: areaColor, weight: 2, fillOpacity: .12})
       .bindPopup(info(a)).addTo(layer);
-    L.circleMarker([a.lat, a.lon], {radius: 6, color: '#fff', weight: 2, fillColor: a.color, fillOpacity: 1})
+    L.circleMarker([a.lat, a.lon], {radius: 6, color: '#fff', weight: 2, fillColor: areaColor, fillOpacity: 1})
       .bindPopup(info(a)).bindTooltip(document.createTextNode(a.name).textContent.replace(/[<>&]/g, '')).addTo(layer);
 
     const card = el('div', '', $('list'));
     card.className = 'card';
-    card.style.borderLeftColor = a.color;
+    card.style.borderLeftColor = areaColor;
     el('b', a.name, card);
     const details = [a.techEmail && 'Email: ' + a.techEmail, a.paymentMethod && 'Payment: ' + a.paymentMethod,
       a.assessmentFee && 'Assessment fee: ' + a.assessmentFee, 'W-9: ' + (a.w9Received || 'No'),
@@ -271,7 +285,7 @@ function resetForm() {
   editing = picked = null;
   picking = false;
   $('areaForm').reset();
-  $('color').value = COLORS[areas.length % COLORS.length];
+  $('color').value = colorForTrade($('trade').value);
   $('formTitle').textContent = 'Add a coverage area';
   $('save').textContent = 'Add to map';
   $('cancel').hidden = true;
@@ -279,13 +293,14 @@ function resetForm() {
 
 function edit(a) {
   editing = a; picked = null; picking = false;
-  for (const f of ['city', 'miles', 'color', 'name', 'phone']) $(f).value = a[f];
+  for (const f of ['city', 'miles', 'name', 'phone']) $(f).value = a[f];
   $('techEmail').value = a.techEmail || '';
   $('paymentMethod').value = a.paymentMethod || '';
   $('assessmentFee').value = a.assessmentFee || '';
   $('w9Received').value = a.w9Received || 'No';
   $('coiReceived').value = a.coiReceived || 'No';
   $('trade').value = TRADES.includes(a.trade) ? a.trade : '';
+  $('color').value = colorForTrade(a.trade, a.color);
   $('formTitle').textContent = 'Edit ' + a.name;
   $('save').textContent = 'Save changes';
   $('cancel').hidden = false;
@@ -307,7 +322,7 @@ $('areaForm').onsubmit = async e => {
   e.preventDefault();
   if (!requireSignedIn()) return;
   const target = editing;
-  const data = {city: $('city').value.trim(), miles: Number($('miles').value), color: $('color').value,
+  const data = {city: $('city').value.trim(), miles: Number($('miles').value), color: colorForTrade($('trade').value),
     name: $('name').value.trim(), phone: $('phone').value.trim(), techEmail: $('techEmail').value.trim(),
     paymentMethod: $('paymentMethod').value.trim(), assessmentFee: $('assessmentFee').value.trim(),
     w9Received: $('w9Received').value, coiReceived: $('coiReceived').value, trade: $('trade').value};
@@ -370,7 +385,7 @@ $('jobForm').onsubmit = async e => {
     (inside.length ? inside : ranked.slice(0, 3)).forEach(({a, d}) => {
       const card = el('div', '', out);
       card.className = 'card';
-      card.style.borderLeftColor = a.color;
+      card.style.borderLeftColor = colorForTrade(a.trade, a.color);
       el('b', a.name, card);
       el('small', 'Trade: ' + (a.trade || 'Not specified'), card);
       el('small', d.toFixed(1) + ' mi from ' + a.city + ' (straight line)', card);
