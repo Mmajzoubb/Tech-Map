@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>US Dispatch Map</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:14px system-ui,sans-serif;color:#17202a;display:flex;height:100vh}
+#side{width:360px;overflow-y:auto;padding:16px;background:#f5f7f9;border-right:1px solid #d5dbe1}
+#map{flex:1;background:#dde5ea}
+h1{font-size:19px;margin:0 0 12px}
+h2{font-size:14px;margin:0 0 8px}
+section{background:#fff;border:1px solid #d5dbe1;border-radius:8px;padding:12px;margin-bottom:12px}
+label{display:block;font-size:12px;color:#53616e;margin-bottom:8px}
+input{display:block;width:100%;padding:8px;border:1px solid #b8c2cc;border-radius:6px;font:inherit;margin-top:3px}
+input[type=color]{height:34px;padding:2px}
+input[type=file]{display:none}
+button{padding:7px 11px;border:1px solid #b8c2cc;border-radius:6px;background:#fff;font:inherit;cursor:pointer}
+button.main{background:#1558b0;border-color:#1558b0;color:#fff}
+.row{display:flex;gap:6px;flex-wrap:wrap}
+.row>label{flex:1}
+.msg{font-size:13px;margin:8px 0 0}
+.card{background:#fff;border:1px solid #d5dbe1;border-left:6px solid;border-radius:6px;padding:8px 10px;margin:8px 0}
+.card small{display:block;color:#53616e;margin:2px 0 6px}
+.card button{font-size:12px;padding:3px 8px}
+a{color:#1558b0}
+@media(max-width:700px){body{flex-direction:column;height:auto}#side{width:100%}#map{height:70vh;flex:none;order:-1}}
+</style>
+</head>
+<body>
+<div id="side">
+  <h1>US Dispatch Map</h1>
+  <section id="mapWarn" role="alert" hidden>The street map could not load. Download this file, then open it in Chrome, Edge or Safari (not in a preview window), and check your internet connection.</section>
+
+  <section>
+    <h2>Find a technician for a job</h2>
+    <form id="jobForm">
+      <label>Job address, city or ZIP<input id="job" required placeholder="e.g. 75201 or Plano, TX"></label>
+      <button class="main">Who covers this?</button>
+    </form>
+    <div id="jobResult" class="msg"></div>
+  </section>
+
+  <section>
+    <h2 id="formTitle">Add a coverage area</h2>
+    <form id="areaForm">
+      <label>City and state (or ZIP)<input id="city" required placeholder="e.g. Dallas, TX"></label>
+      <div class="row">
+        <label>Radius (miles)<input id="miles" type="number" min="1" max="1000" step="any" value="30" required></label>
+        <label>Color<input id="color" type="color" value="#1558b0"></label>
+      </div>
+      <label>Technician name<input id="name" required></label>
+      <label>Technician phone<input id="phone" type="tel" required></label>
+      <div class="row">
+        <button class="main" id="save">Add to map</button>
+        <button type="button" id="pick">Pick spot on map</button>
+        <button type="button" id="cancel" hidden>Cancel edit</button>
+      </div>
+    </form>
+    <div id="areaMsg" class="msg"></div>
+  </section>
+
+  <section>
+    <h2>Technicians (<span id="count">0</span>)</h2>
+    <input id="filter" placeholder="Search name, phone or city">
+    <div id="list"></div>
+    <div class="row">
+      <button id="export">Save backup</button>
+      <button id="importBtn">Load backup</button>
+      <input type="file" id="import" accept=".json">
+    </div>
+  </section>
+</div>
+<div id="map"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+if (!window.L) {
+  $('mapWarn').hidden = false;
+  throw new Error('Map library did not load');
+}
+const KEY = 'dispatchAreas';
+const METERS = 1609.344;
+const COLORS = ['#1558b0','#c0392b','#1e8449','#8e44ad','#d35400','#117a8b'];
+let areas = [], editing = null, picked = null, picking = false, jobMarker = null;
+
+const map = L.map('map').setView([39.5, -98.35], 4);
+const tiles = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+  {maxZoom: 19, attribution: 'Tiles &copy; Esri and its data providers'}).addTo(map);
+tiles.on('tileerror', () => { $('mapWarn').hidden = false; });
+tiles.on('tileload', () => { $('mapWarn').hidden = true; });
+const layer = L.layerGroup().addTo(map);
+
+const valid = a => a && typeof a.city === 'string' && typeof a.name === 'string' && typeof a.phone === 'string'
+  && [a.lat, a.lon, a.miles].every(Number.isFinite) && a.miles > 0 && /^#[0-9a-f]{6}$/i.test(a.color);
+
+try { areas = (JSON.parse(localStorage.getItem(KEY)) || []).filter(valid); } catch (e) {}
+
+function persist() {
+  try { localStorage.setItem(KEY, JSON.stringify(areas)); }
+  catch (e) { $('areaMsg').textContent = 'This browser cannot save. Use "Save backup" before closing.'; }
+}
+
+function el(tag, text, parent) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+function callLink(phone, parent) {
+  const link = el('a', phone, parent);
+  link.href = 'tel:' + phone.replace(/[^\d+]/g, '');
+}
+
+function info(a) {
+  const box = el('div');
+  el('b', a.name, box); el('br', '', box);
+  callLink(a.phone, box); el('br', '', box);
+  el('span', a.city + ' · ' + a.miles + ' mi radius', box);
+  return box;
+}
+
+function render() {
+  layer.clearLayers();
+  $('list').textContent = '';
+  const q = $('filter').value.toLowerCase();
+  const shown = areas.filter(a => (a.name + ' ' + a.phone + ' ' + a.city).toLowerCase().includes(q));
+  $('count').textContent = areas.length;
+  shown.forEach(a => {
+    const circle = L.circle([a.lat, a.lon], {radius: a.miles * METERS, color: a.color, weight: 2, fillOpacity: .12})
+      .bindPopup(info(a)).addTo(layer);
+    L.circleMarker([a.lat, a.lon], {radius: 6, color: '#fff', weight: 2, fillColor: a.color, fillOpacity: 1})
+      .bindPopup(info(a)).bindTooltip(document.createTextNode(a.name).textContent.replace(/[<>&]/g, '')).addTo(layer);
+
+    const card = el('div', '', $('list'));
+    card.className = 'card';
+    card.style.borderLeftColor = a.color;
+    el('b', a.name, card);
+    el('small', a.city + ' · ' + a.miles + ' mi', card);
+    callLink(a.phone, card);
+    const row = el('div', '', card);
+    row.className = 'row';
+    el('button', 'Show', row).onclick = () => { map.fitBounds(circle.getBounds()); circle.openPopup(); };
+    el('button', 'Edit', row).onclick = () => edit(a);
+    el('button', 'Delete', row).onclick = () => {
+      if (!confirm('Delete ' + a.name + ' (' + a.city + ')?')) return;
+      areas = areas.filter(x => x !== a);
+      if (editing === a) resetForm();
+      persist(); render();
+    };
+  });
+}
+
+function resetForm() {
+  editing = picked = null;
+  picking = false;
+  $('areaForm').reset();
+  $('color').value = COLORS[areas.length % COLORS.length];
+  $('formTitle').textContent = 'Add a coverage area';
+  $('save').textContent = 'Add to map';
+  $('cancel').hidden = true;
+}
+
+function edit(a) {
+  editing = a; picked = null; picking = false;
+  for (const f of ['city', 'miles', 'color', 'name', 'phone']) $(f).value = a[f];
+  $('formTitle').textContent = 'Edit ' + a.name;
+  $('save').textContent = 'Save changes';
+  $('cancel').hidden = false;
+  $('areaForm').scrollIntoView();
+}
+
+async function lookup(text) {
+  const url = 'https://photon.komoot.io/api/?limit=1&lang=en&bbox=-179.9,18,-65,72&q=' + encodeURIComponent(text);
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('The address search is not responding. Try again, or use "Pick spot on map".');
+  const hit = (await res.json()).features.find(f => f.properties.countrycode === 'US');
+  if (!hit) throw new Error('No US match for "' + text + '". Add the state, e.g. "Springfield, IL".');
+  const p = hit.properties;
+  return {lon: hit.geometry.coordinates[0], lat: hit.geometry.coordinates[1],
+    label: [...new Set([p.name, p.city, p.state, p.postcode].filter(Boolean))].join(', ')};
+}
+
+$('areaForm').onsubmit = async e => {
+  e.preventDefault();
+  const target = editing;
+  const data = {city: $('city').value.trim(), miles: Number($('miles').value), color: $('color').value,
+    name: $('name').value.trim(), phone: $('phone').value.trim()};
+  $('save').disabled = true;
+  $('areaMsg').textContent = 'Finding the city…';
+  try {
+    let spot = picked;
+    if (!spot && target && target.city === data.city) spot = target;
+    let found = '';
+    if (!spot) { spot = await lookup(data.city); found = spot.label; }
+    const area = {...data, lat: spot.lat, lon: spot.lon};
+    const at = areas.indexOf(target);
+    if (at >= 0) areas[at] = area; else areas.push(area);
+    persist(); resetForm(); $('filter').value = ''; render();
+    $('areaMsg').textContent = found ? 'Saved. Placed at: ' + found : 'Saved.';
+    map.fitBounds(L.latLng(area.lat, area.lon).toBounds(area.miles * METERS * 2));
+  } catch (err) {
+    $('areaMsg').textContent = err.message;
+  }
+  $('save').disabled = false;
+};
+
+$('pick').onclick = () => {
+  picking = true;
+  $('areaMsg').textContent = 'Click the map where the area should be centered.';
+};
+map.on('click', e => {
+  if (!picking) return;
+  picking = false;
+  picked = {lat: e.latlng.lat, lon: e.latlng.lng};
+  if (!$('city').value) $('city').value = 'Custom spot';
+  $('areaMsg').textContent = 'Spot chosen. Fill in the details and save.';
+});
+$('city').oninput = () => { picked = null; };
+$('cancel').onclick = () => { resetForm(); $('areaMsg').textContent = ''; };
+$('filter').oninput = render;
+
+$('jobForm').onsubmit = async e => {
+  e.preventDefault();
+  const out = $('jobResult');
+  out.textContent = 'Searching…';
+  try {
+    const spot = await lookup($('job').value.trim());
+    if (jobMarker) jobMarker.remove();
+    jobMarker = L.marker([spot.lat, spot.lon]).addTo(map).bindPopup(document.createTextNode('Job: ' + spot.label).textContent.replace(/[<>&]/g, ''));
+    map.setView([spot.lat, spot.lon], 9);
+    const ranked = areas.map(a => ({a, d: map.distance([spot.lat, spot.lon], [a.lat, a.lon]) / METERS}))
+      .sort((x, y) => x.d - y.d);
+    const inside = ranked.filter(r => r.d <= r.a.miles);
+    out.textContent = '';
+    el('div', 'Found: ' + spot.label, out);
+    el('b', inside.length ? inside.length + ' technician area(s) cover this job:'
+      : ranked.length ? 'Nobody covers this. Closest:' : 'Add a technician first.', out);
+    (inside.length ? inside : ranked.slice(0, 3)).forEach(({a, d}) => {
+      const card = el('div', '', out);
+      card.className = 'card';
+      card.style.borderLeftColor = a.color;
+      el('b', a.name, card);
+      el('small', d.toFixed(1) + ' mi from ' + a.city + ' (straight line)', card);
+      callLink(a.phone, card);
+    });
+  } catch (err) {
+    out.textContent = err.message;
+  }
+};
+
+$('export').onclick = () => {
+  const link = el('a');
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(areas, null, 2)], {type: 'application/json'}));
+  link.download = 'dispatch-backup.json';
+  link.click();
+  URL.revokeObjectURL(link.href);
+};
+$('importBtn').onclick = () => $('import').click();
+$('import').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (!Array.isArray(data) || !data.every(valid)) throw new Error();
+    if (areas.length && !confirm('Replace your current ' + areas.length + ' area(s) with this backup?')) return;
+    areas = data;
+    persist(); resetForm(); render();
+  } catch (err) {
+    $('areaMsg').textContent = 'That file is not a dispatch backup.';
+  } finally {
+    e.target.value = '';
+  }
+};
+
+resetForm();
+render();
+</script>
+</body>
+</html>
